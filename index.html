@@ -1070,7 +1070,7 @@
             img.onload = function () {
                 state.capturing = false;
                 state.photos.push({
-                    id: ++uid, name: '相机_' + stamp() + '.jpg', img: img, url: url,
+                    id: ++uid, name: '相机_' + stampSec() + '.jpg', img: img, url: url,
                     w: W, h: H, analysis: analyze(img), code: randomCode(14)
                 });
                 selectPhoto(state.photos.length - 1);
@@ -1195,6 +1195,13 @@
     function stamp() {
         var d = new Date();
         return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '_' + pad2(d.getHours()) + pad2(d.getMinutes());
+    }
+
+    // 拍照按秒命名，同一分钟内连拍不会撞名
+    function stampSec() {
+        var d = new Date();
+        return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '_' +
+            pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
     }
 
     function baseName(name) {
