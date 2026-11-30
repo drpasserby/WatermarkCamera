@@ -87,6 +87,32 @@
         word-break: break-all;
     }
     #readout b { color: var(--text); font-weight: 600; }
+    #exportBar {
+        position: relative;
+        height: 4px;
+        margin-top: 6px;
+        border-radius: 999px;
+        background: rgba(87,152,255,.16);
+        overflow: hidden;
+    }
+    #exportBar[hidden] { display: none; }
+    #exportBarFill {
+        display: block;
+        width: 0;
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #3f7fe0, #7db4ff);
+        transition: width .28s ease;
+    }
+    #exportBar::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,.28), transparent);
+        transform: translateX(-100%);
+        animation: barSheen 1.1s linear infinite;
+    }
+    @keyframes barSheen { to { transform: translateX(100%); } }
     #thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .thumb { position: relative; width: 62px; height: 62px; border-radius: 8px; overflow: hidden; cursor: pointer; border: 2px solid transparent; background: #000; }
     .thumb.sel { border-color: var(--accent); }
@@ -173,6 +199,7 @@
             <div id="hint">把照片拖到这里 · 或 Ctrl + V 粘贴 · 或用右侧「导入照片」<br>支持多选、横图竖图全景图自动适配</div>
         </div>
         <div id="readout">尚未加载照片。</div>
+        <div id="exportBar" hidden><i id="exportBarFill"></i></div>
         <div id="thumbs"></div>
     </section>
 
@@ -1210,6 +1237,62 @@
 
     function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+    // ---------- 导出进度 ----------
+
+    var prog = { timer: 0, value: 0, cap: 0, hideTimer: 0 };
+
+    function paintProgress() {
+        $('exportBarFill').style.width = (prog.value * 100).toFixed(1) + '%';
+    }
+
+    function progressShow() {
+        clearTimeout(prog.hideTimer);
+        clearInterval(prog.timer);
+        prog.value = 0;
+        prog.cap = 0.06;
+        $('exportBar').hidden = false;
+        paintProgress();
+        prog.timer = setInterval(function () {
+            var left = prog.cap - prog.value;
+            if (left <= 0.001) return;
+            // 越接近上限爬得越慢，编码没完成前不会真的走满
+            prog.value += Math.max(0.002, left * 0.12);
+            if (prog.value > prog.cap) prog.value = prog.cap;
+            paintProgress();
+        }, 110);
+    }
+
+    function progressCap(cap) {
+        prog.cap = clamp(cap, prog.value, 0.995);
+    }
+
+    function progressJump(v) {
+        prog.value = Math.max(prog.value, clamp(v, 0, 0.995));
+        prog.cap = Math.max(prog.cap, prog.value);
+        paintProgress();
+    }
+
+    function progressFinish() {
+        clearInterval(prog.timer);
+        prog.timer = 0;
+        prog.value = 1;
+        paintProgress();
+        prog.hideTimer = setTimeout(function () {
+            $('exportBar').hidden = true;
+            prog.value = 0;
+            paintProgress();
+        }, 650);
+    }
+
+    function progressAbort() {
+        clearInterval(prog.timer);
+        prog.timer = 0;
+        clearTimeout(prog.hideTimer);
+        $('exportBar').hidden = true;
+        prog.value = 0;
+        paintProgress();
+    }
+
     function exportCurrent() {
         var p = currentPhoto();
         if (!p) return;
@@ -1218,11 +1301,15 @@
 
     function finish(canvas, name) {
         $('readout').textContent = '正在导出 ' + name + ' …';
+        progressShow();
+        progressCap(0.92);
         toBlob(canvas).then(function (b) {
             save(b, name);
             $('readout').textContent = '已导出 ' + name + '（' + canvas.width + '×' + canvas.height + '，' + Math.round(b.size / 1024) + ' KB）';
+            progressFinish();
         }).catch(function (e) {
             $('readout').textContent = '导出失败：' + e.message;
+            progressAbort();
         });
     }
 
@@ -1230,19 +1317,25 @@
         var list = state.photos.slice();
         var i = 0;
         $('exportAllBtn').disabled = true;
+        progressShow();
         (function next() {
             if (i >= list.length) {
                 syncButtons();
+                progressFinish();
                 $('readout').textContent = '批量导出完成，共 ' + list.length + ' 张。';
                 return;
             }
             var p = list[i++];
             var no = i;
+            progressCap((no - 1 + 0.9) / list.length);
             $('readout').textContent = '批量导出 ' + no + '/' + list.length + '：' + p.name;
             toBlob(exportCanvas(p.img, p.w, p.h, p.analysis, state.texts, p.code))
                 .then(function (b) { save(b, baseName(p.name) + '_水印_' + stamp() + '.jpg'); })
                 .catch(function (e) { $('readout').textContent = '第 ' + no + ' 张失败：' + e.message; })
-                .then(function () { return sleep(400); })
+                .then(function () {
+                    progressJump(no / list.length);
+                    return sleep(400);
+                })
                 .then(next);
         })();
     }
