@@ -169,6 +169,7 @@
     .trow { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
     .trow > span { flex: 0 0 52px; font-size: 12px; color: var(--muted); }
     .trow input[type="range"] { flex: 1 1 auto; width: auto; }
+    .trow .tstep, .size-row .tstep { display: none; flex: 0 0 38px; width: 38px; height: 36px; padding: 0; font-size: 20px; line-height: 1; }
     .trow output { flex: 0 0 48px; text-align: right; font-size: 11.5px; color: var(--muted); }
     footer { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
     .notice { margin-bottom: 5px; }
@@ -181,8 +182,11 @@
     .notice a:hover { border-bottom-color: var(--accent); }
     .preset-hint { margin-top: 7px; min-height: 17px; font-size: 12px; color: var(--muted); }
     #videoElement { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; }
-    @media (max-width: 880px) {
+    @media (max-width: 880px), (pointer: coarse) {
         .wrap { grid-template-columns: 1fr; }
+        .trow input[type="range"], .size-row input[type="range"] { display: none; }
+        .trow .tstep, .size-row .tstep { display: block; }
+        .trow output, .size-row output { flex: 1 1 auto; text-align: center; }
     }
 </style>
 </head>
@@ -241,9 +245,11 @@
                 </select>
             </label>
             <label class="f"><span>水印大小</span>
-                <div class="row" style="align-items:center">
+                <div class="row size-row" style="align-items:center">
                     <input type="range" id="sizeRange" min="0.6" max="1.6" step="0.05" value="1">
+                    <button type="button" id="sizeMinus" class="tstep" aria-label="减小水印大小">−</button>
                     <output class="inline-out" id="sizeOut">1.00×</output>
+                    <button type="button" id="sizePlus" class="tstep" aria-label="增大水印大小">+</button>
                 </div>
             </label>
         </div>
@@ -448,11 +454,18 @@
         }
     }
 
+    function syncSizeControl() {
+        var input = $('sizeRange');
+        input.value = state.opts.size;
+        $('sizeOut').textContent = state.opts.size.toFixed(2) + '×';
+        $('sizeMinus').disabled = state.opts.size <= parseFloat(input.min);
+        $('sizePlus').disabled = state.opts.size >= parseFloat(input.max);
+    }
+
     function syncControls() {
         $('positionSel').value = state.opts.position;
         $('scrimSel').value = state.opts.scrim;
-        $('sizeRange').value = state.opts.size;
-        $('sizeOut').textContent = state.opts.size.toFixed(2) + '×';
+        syncSizeControl();
         $('inputA').value = state.texts.time;
         $('inputB').value = state.texts.addr;
         $('inputC').value = state.texts.date;
@@ -1347,15 +1360,35 @@
     function tuneLabel(field, v) {
         v = parseFloat(v);
         if (TUNE_RANGE[field].unit === '×') return v.toFixed(2) + '×';
-        return (v > 0 ? '+' : '') + Math.round(v * 100) + '%';
+        return (v > 0 ? '+' : '') + (Math.round(v * 1000) / 10) + '%';
+    }
+
+    function applyTune(group, field, value) {
+        state.opts.tune[group][field] = value;
+        state.camPlan = null;
+        syncTune();
+        saveSettings();
+        refresh();
+    }
+
+    function stepTune(group, field, dir) {
+        var r = TUNE_RANGE[field];
+        var v = state.opts.tune[group][field];
+        v = clamp(Math.round((v + dir * r.step) * 1000) / 1000, r.min, r.max);
+        applyTune(group, field, v);
     }
 
     function syncTune() {
         TUNE_SPEC.forEach(function (g) {
             g.fields.forEach(function (f) {
                 var v = state.opts.tune[g.key][f[0]];
-                $('tune_' + g.key + '_' + f[0]).value = v;
+                var r = TUNE_RANGE[f[0]];
+                var input = $('tune_' + g.key + '_' + f[0]);
+                input.value = v;
                 $('tuneo_' + g.key + '_' + f[0]).textContent = tuneLabel(f[0], v);
+                var buttons = input.parentNode.querySelectorAll('.tstep');
+                buttons[0].disabled = v <= r.min;
+                buttons[1].disabled = v >= r.max;
             });
         });
     }
@@ -1375,7 +1408,9 @@
                 row.innerHTML = '<span>' + f[1] + '</span>' +
                     '<input type="range" id="tune_' + g.key + '_' + f[0] + '"' +
                     ' min="' + r.min + '" max="' + r.max + '" step="' + r.step + '">' +
-                    '<output id="tuneo_' + g.key + '_' + f[0] + '"></output>';
+                    '<button type="button" class="tstep" data-dir="-1" aria-label="减小' + f[1] + '">−</button>' +
+                    '<output id="tuneo_' + g.key + '_' + f[0] + '"></output>' +
+                    '<button type="button" class="tstep" data-dir="1" aria-label="增大' + f[1] + '">+</button>';
                 set.appendChild(row);
             });
             host.appendChild(set);
@@ -1383,12 +1418,16 @@
         syncTune();
         TUNE_SPEC.forEach(function (g) {
             g.fields.forEach(function (f) {
-                $('tune_' + g.key + '_' + f[0]).addEventListener('input', function (e) {
-                    state.opts.tune[g.key][f[0]] = parseFloat(e.target.value);
-                    $('tuneo_' + g.key + '_' + f[0]).textContent = tuneLabel(f[0], e.target.value);
-                    state.camPlan = null;
-                    saveSettings();
-                    refresh();
+                var input = $('tune_' + g.key + '_' + f[0]);
+                input.addEventListener('input', function (e) {
+                    applyTune(g.key, f[0], parseFloat(e.target.value));
+                });
+                var row = input.parentNode;
+                row.querySelector('[data-dir="-1"]').addEventListener('click', function () {
+                    stepTune(g.key, f[0], -1);
+                });
+                row.querySelector('[data-dir="1"]').addEventListener('click', function () {
+                    stepTune(g.key, f[0], 1);
                 });
             });
         });
@@ -1399,6 +1438,21 @@
             saveSettings();
             refresh();
         });
+    }
+
+    function applySize(value) {
+        state.opts.size = value;
+        state.camPlan = null;
+        syncSizeControl();
+        saveSettings();
+        refresh();
+    }
+
+    function stepSize(dir) {
+        var input = $('sizeRange');
+        var v = clamp(Math.round((state.opts.size + dir * parseFloat(input.step)) * 100) / 100,
+            parseFloat(input.min), parseFloat(input.max));
+        applySize(v);
     }
 
     function bindUI() {
@@ -1441,12 +1495,10 @@
             refresh();
         });
         $('sizeRange').addEventListener('input', function (e) {
-            state.opts.size = parseFloat(e.target.value);
-            $('sizeOut').textContent = state.opts.size.toFixed(2) + '×';
-            state.camPlan = null;
-            saveSettings();
-            refresh();
+            applySize(parseFloat(e.target.value));
         });
+        $('sizeMinus').addEventListener('click', function () { stepSize(-1); });
+        $('sizePlus').addEventListener('click', function () { stepSize(1); });
         ['inputA', 'inputB', 'inputC'].forEach(function (id, i) {
             $(id).addEventListener('input', function (e) {
                 state.texts[['time', 'addr', 'date'][i]] = e.target.value;
