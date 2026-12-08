@@ -1206,11 +1206,11 @@
 
     // ---------- 导出 ----------
 
-    function exportCanvas(src, W, H, analysis, texts, code) {
+    function exportCanvas(src, W, H, analysis, texts, code, opts) {
         var c = document.createElement('canvas');
         c.width = W;
         c.height = H;
-        var plan = decide(analysis, W, H, state.opts);
+        var plan = decide(analysis, W, H, opts || state.opts);
         render(c.getContext('2d'), W, H, src, plan, texts, code);
         return c;
     }
@@ -1328,6 +1328,13 @@
 
     function exportAll() {
         var list = state.photos.slice();
+        // 批量导出期间用户改动参数只影响下一次导出，本次统一用开始时的快照
+        var optsSnap = JSON.parse(JSON.stringify(state.opts));
+        var textsSnap = { time: state.texts.time, addr: state.texts.addr, date: state.texts.date };
+        var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+        var ok = 0;
+        var fail = 0;
+        var failedNos = [];
         var i = 0;
         $('exportAllBtn').disabled = true;
         progressShow();
@@ -1335,16 +1342,35 @@
             if (i >= list.length) {
                 syncButtons();
                 progressFinish();
-                $('readout').textContent = '批量导出完成，共 ' + list.length + ' 张。';
+                var msg = '批量导出完成：成功 ' + ok + ' 张';
+                if (fail) msg += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
+                $('readout').textContent = msg + '。';
                 return;
             }
             var p = list[i++];
             var no = i;
+            if (coarse && !confirm('手机浏览器可能拦截连续下载。\n保存第 ' + no + '/' + list.length +
+                ' 张？点“取消”将停止后续导出。')) {
+                syncButtons();
+                progressAbort();
+                var left = list.length - (no - 1);
+                var canceled = '批量导出已停止：成功 ' + ok + ' 张';
+                if (fail) canceled += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
+                $('readout').textContent = canceled + '，未导出 ' + left + ' 张。';
+                return;
+            }
             progressCap((no - 1 + 0.9) / list.length);
             $('readout').textContent = '批量导出 ' + no + '/' + list.length + '：' + p.name;
-            toBlob(exportCanvas(p.img, p.w, p.h, p.analysis, state.texts, p.code))
-                .then(function (b) { save(b, baseName(p.name) + '_水印_' + stamp() + '.jpg'); })
-                .catch(function (e) { $('readout').textContent = '第 ' + no + ' 张失败：' + e.message; })
+            toBlob(exportCanvas(p.img, p.w, p.h, p.analysis, textsSnap, p.code, optsSnap))
+                .then(function (b) {
+                    save(b, baseName(p.name) + '_水印_' + stamp() + '.jpg');
+                    ok++;
+                })
+                .catch(function (e) {
+                    fail++;
+                    failedNos.push(no);
+                    $('readout').textContent = '第 ' + no + ' 张失败：' + e.message;
+                })
                 .then(function () {
                     progressJump(no / list.length);
                     return sleep(400);
