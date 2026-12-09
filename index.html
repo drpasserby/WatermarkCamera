@@ -1048,6 +1048,9 @@
         navigator.mediaDevices.getUserMedia(constraints)
             .catch(function (err) {
                 if (seq !== state.camSeq) throw err;
+                // 权限被拒后再请求只会重复弹窗；只有约束或设备类错误才回退到宽松约束
+                var name = err && err.name;
+                if (name !== 'OverconstrainedError' && name !== 'NotFoundError' && name !== 'TypeError') throw err;
                 return navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
             })
             .then(function (stream) {
@@ -1074,7 +1077,11 @@
                 if (seq !== state.camSeq) return;
                 state.cameraStarting = false;
                 syncButtons();
-                $('readout').textContent = '相机不可用：' + err.name + ' ' + err.message;
+                if (err && err.name === 'NotAllowedError') {
+                    $('readout').textContent = '相机权限已被拒绝：请在浏览器地址栏允许访问相机后重试。';
+                } else {
+                    $('readout').textContent = '相机不可用：' + (err && err.name) + ' ' + (err && err.message);
+                }
             });
     }
 
