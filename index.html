@@ -616,9 +616,12 @@
     }
 
     function randomCode(len) {
-        var chars = 'ABCDEFGHIJKMNOPQRSTUVWXYZ0123456789';
+        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        var bytes = new Uint8Array(len);
+        if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+        else for (var i = 0; i < len; i++) bytes[i] = Math.floor(Math.random() * 256);
         var out = '';
-        for (var i = 0; i < len; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+        for (var j = 0; j < len; j++) out += chars.charAt(bytes[j] % chars.length);
         return out;
     }
 
@@ -1100,6 +1103,7 @@
         }
         var W = v.videoWidth;
         var H = v.videoHeight;
+        var shotCode = sessionCode;
         var c = document.createElement('canvas');
         c.width = W;
         c.height = H;
@@ -1123,9 +1127,10 @@
                 state.capturing = false;
                 state.photos.push({
                     id: ++uid, name: '相机_' + stampSec() + '.jpg', img: img, url: url,
-                    w: W, h: H, analysis: analyze(img), code: randomCode(14)
+                    w: W, h: H, analysis: analyze(img), code: shotCode
                 });
                 selectPhoto(state.photos.length - 1);
+                sessionCode = randomCode(14);
                 $('readout').innerHTML += ' ｜ <b>已定格</b>，已加入照片列表';
             };
             img.onerror = function () {
