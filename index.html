@@ -221,7 +221,7 @@
             </div>
             <div class="row">
                 <button id="exportBtn" class="primary" disabled>导出当前</button>
-                <button id="exportAllBtn" disabled>批量导出</button>
+                <button id="exportAllBtn" disabled>批量导出（ZIP）</button>
             </div>
             <div class="row">
                 <button id="clearBtn">清空列表</button>
@@ -1263,6 +1263,105 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
     }
 
+    // ---------- ZIP 打包（仅存储，不压缩） ----------
+    // 批量导出改成一次下载一个 ZIP，避开浏览器对连续自动下载的拦截
+
+    var crcTable = (function () {
+        var t = new Uint32Array(256);
+        for (var n = 0; n < 256; n++) {
+            var c = n;
+            for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+            t[n] = c >>> 0;
+        }
+        return t;
+    })();
+
+    function crc32(u8) {
+        var c = 0xFFFFFFFF;
+        for (var i = 0; i < u8.length; i++) c = crcTable[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+        return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function readBytes(blob) {
+        return new Promise(function (res, rej) {
+            var fr = new FileReader();
+            fr.onload = function () { res(new Uint8Array(fr.result)); };
+            fr.onerror = function () { rej(new Error('读取编码结果失败')); };
+            fr.readAsArrayBuffer(blob);
+        });
+    }
+
+    function zipFiles(entries) {
+        var now = new Date();
+        var dosT = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+        var dosD = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+        var parts = [];
+        var central = [];
+        var offset = 0;
+        var chain = Promise.resolve();
+        entries.forEach(function (e) {
+            chain = chain.then(function () {
+                return readBytes(e.blob).then(function (data) {
+                    var nameBytes = new TextEncoder().encode(e.name);
+                    var crc = crc32(data);
+                    var local = new Uint8Array(30 + nameBytes.length);
+                    var lv = new DataView(local.buffer);
+                    lv.setUint32(0, 0x04034b50, true);
+                    lv.setUint16(4, 20, true);
+                    lv.setUint16(6, 0x0800, true); // 文件名按 UTF-8
+                    lv.setUint16(8, 0, true);      // JPEG 已是压缩格式，直接存储
+                    lv.setUint16(10, dosT, true);
+                    lv.setUint16(12, dosD, true);
+                    lv.setUint32(14, crc, true);
+                    lv.setUint32(18, data.length, true);
+                    lv.setUint32(22, data.length, true);
+                    lv.setUint16(26, nameBytes.length, true);
+                    lv.setUint16(28, 0, true);
+                    local.set(nameBytes, 30);
+
+                    var cd = new Uint8Array(46 + nameBytes.length);
+                    var cv = new DataView(cd.buffer);
+                    cv.setUint32(0, 0x02014b50, true);
+                    cv.setUint16(4, 20, true);
+                    cv.setUint16(6, 20, true);
+                    cv.setUint16(8, 0x0800, true);
+                    cv.setUint16(10, 0, true);
+                    cv.setUint16(12, dosT, true);
+                    cv.setUint16(14, dosD, true);
+                    cv.setUint32(16, crc, true);
+                    cv.setUint32(20, data.length, true);
+                    cv.setUint32(24, data.length, true);
+                    cv.setUint16(28, nameBytes.length, true);
+                    cv.setUint16(30, 0, true);
+                    cv.setUint16(32, 0, true);
+                    cv.setUint16(34, 0, true);
+                    cv.setUint16(36, 0, true);
+                    cv.setUint32(38, 0, true);
+                    cv.setUint32(42, offset, true);
+                    cd.set(nameBytes, 46);
+
+                    parts.push(local, data);
+                    central.push(cd);
+                    offset += local.length + data.length;
+                });
+            });
+        });
+        return chain.then(function () {
+            var cdSize = central.reduce(function (s, c) { return s + c.length; }, 0);
+            var end = new Uint8Array(22);
+            var ev = new DataView(end.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(4, 0, true);
+            ev.setUint16(6, 0, true);
+            ev.setUint16(8, entries.length, true);
+            ev.setUint16(10, entries.length, true);
+            ev.setUint32(12, cdSize, true);
+            ev.setUint32(16, offset, true);
+            ev.setUint16(20, 0, true);
+            return new Blob(parts.concat(central, [end]), { type: 'application/zip' });
+        });
+    }
+
     function stamp() {
         var d = new Date();
         return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '_' + pad2(d.getHours()) + pad2(d.getMinutes());
@@ -1278,8 +1377,6 @@
     function baseName(name) {
         return (name || 'photo').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\s]+/g, '_');
     }
-
-    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
     // ---------- 导出进度 ----------
 
@@ -1396,48 +1493,38 @@
         // 批量导出期间用户改动参数只影响下一次导出，本次统一用开始时的快照
         var optsSnap = JSON.parse(JSON.stringify(state.opts));
         var textsSnap = { time: state.texts.time, addr: state.texts.addr, date: state.texts.date };
-        var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-        var ok = 0;
+        var files = [];
+        var usedNames = {};
         var fail = 0;
         var failedNos = [];
+        var done = 0; // 已结算的照片数，编码中的那张取消后仍算未导出
         var i = 0;
+        var steps = list.length + 1; // 最后一步留给打包
         var my = beginJob();
         my.summary = function () {
-            var s = '批量导出已取消：成功 ' + ok + ' 张';
+            var s = '批量导出已取消：已编码 ' + files.length + ' 张';
             if (fail) s += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
-            return s + '，未导出 ' + (list.length - i) + ' 张。';
+            return s + '，未导出 ' + (list.length - done) + ' 张，未下载任何文件。';
         };
         syncButtons();
         progressShow();
         (function next() {
             if (my.canceled) return;
             if (i >= list.length) {
-                progressFinish();
-                var msg = '批量导出完成：成功 ' + ok + ' 张';
-                if (fail) msg += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
-                $('readout').textContent = msg + '。';
-                endJob(my);
+                pack();
                 return;
             }
             var p = list[i++];
             var no = i;
-            if (coarse && !confirm('手机浏览器可能拦截连续下载。\n保存第 ' + no + '/' + list.length +
-                ' 张？点“取消”将停止后续导出。')) {
-                progressAbort();
-                var left = list.length - (no - 1);
-                var canceled = '批量导出已停止：成功 ' + ok + ' 张';
-                if (fail) canceled += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
-                $('readout').textContent = canceled + '，未导出 ' + left + ' 张。';
-                endJob(my);
-                return;
-            }
-            progressCap((no - 1 + 0.9) / list.length);
+            progressCap((no - 1 + 0.9) / steps);
             $('readout').textContent = '批量导出 ' + no + '/' + list.length + '：' + p.name;
             toBlob(exportCanvas(p.img, p.w, p.h, p.analysis, textsSnap, p.code, optsSnap))
                 .then(function (b) {
                     if (my.canceled) return;
-                    save(b, baseName(p.name) + '_水印_' + stamp() + '.jpg');
-                    ok++;
+                    var name = baseName(p.name) + '_水印_' + stamp() + '.jpg';
+                    if (usedNames[name]) name = name.replace(/(\.[^.]+)$/, '_' + (++usedNames[name]) + '$1');
+                    else usedNames[name] = 1;
+                    files.push({ name: name, blob: b });
                 })
                 .catch(function (e) {
                     if (my.canceled) return;
@@ -1447,11 +1534,37 @@
                 })
                 .then(function () {
                     if (my.canceled) return;
-                    progressJump(no / list.length);
-                    return sleep(400);
+                    done++;
+                    progressJump(done / steps);
                 })
                 .then(next);
         })();
+
+        function pack() {
+            if (!files.length) {
+                progressAbort();
+                $('readout').textContent = '批量导出失败：' + fail + ' 张全部编码失败，未下载任何文件。';
+                endJob(my);
+                return;
+            }
+            $('readout').textContent = '正在打包 ZIP（共 ' + files.length + ' 张）…';
+            progressCap(0.97);
+            zipFiles(files).then(function (zip) {
+                if (my.canceled) return;
+                var name = '水印批量_' + stamp() + '.zip';
+                save(zip, name);
+                progressFinish();
+                var msg = '批量导出完成：成功 ' + files.length + ' 张';
+                if (fail) msg += '，失败 ' + fail + ' 张（第 ' + failedNos.join('、') + ' 张）';
+                $('readout').textContent = msg + '，已打包为 ' + name + '（' + Math.round(zip.size / 1024) + ' KB）。';
+            }).catch(function (e) {
+                if (my.canceled) return;
+                progressAbort();
+                $('readout').textContent = '打包失败：' + e.message + '，未下载任何文件。';
+            }).then(function () {
+                endJob(my);
+            });
+        }
     }
 
     // ---------- 控件 ----------
