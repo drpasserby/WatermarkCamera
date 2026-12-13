@@ -1202,10 +1202,18 @@
             x.addEventListener('click', function (e) {
                 e.stopPropagation();
                 URL.revokeObjectURL(p.url);
+                var cur = state.current;
                 state.photos.splice(i, 1);
-                if (!state.photos.length) { state.current = -1; clearPreview(); }
-                else selectPhoto(Math.min(i, state.photos.length - 1));
-                renderThumbs();
+                if (!state.photos.length) {
+                    state.current = -1;
+                    clearPreview();
+                    renderThumbs();
+                    return;
+                }
+                // 只在删掉当前项时才移动选择；删掉前面的照片选中项前移一位，删掉后面的不变
+                if (i < cur) cur--;
+                else if (i === cur) cur = Math.min(i, state.photos.length - 1);
+                selectPhoto(cur);
             });
             d.appendChild(x);
             d.addEventListener('click', function () { selectPhoto(i); });
