@@ -387,7 +387,8 @@
         texts: { time: '', addr: '', date: '' },
         presets: [],
         camPlan: null,
-        camPlanAt: 0
+        camPlanAt: 0,
+        camDrawAt: 0
     };
 
     function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -457,6 +458,24 @@
             $('presetSel').value = '-1';
             $('presetDelBtn').disabled = true;
         }
+    }
+
+    // 拖动滑块、输入地址时每个 input 事件都同步写 localStorage 会拖慢移动端，合并到 250ms 一次
+    var saveTimer = 0;
+
+    function saveSettingsSoon() {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(function () {
+            saveTimer = 0;
+            saveSettings();
+        }, 250);
+    }
+
+    function flushSettings() {
+        if (!saveTimer) return;
+        clearTimeout(saveTimer);
+        saveTimer = 0;
+        saveSettings();
     }
 
     function syncSizeControl() {
@@ -539,6 +558,7 @@
     }
 
     function savePreset() {
+        flushSettings();
         var input = $('presetName');
         var name = input.value.trim();
         if (!name) {
@@ -568,6 +588,7 @@
     }
 
     function applyPreset(index) {
+        flushSettings();
         var preset = state.presets[index];
         if (!preset) return;
         state.opts = { position: 'bottom', scrim: 'off', size: 1, tune: tuneDefaults() };
@@ -581,6 +602,7 @@
     }
 
     function deletePreset() {
+        flushSettings();
         var index = parseInt($('presetSel').value, 10);
         if (!(index >= 0 && state.presets[index])) return;
         var removed = state.presets.splice(index, 1)[0];
@@ -983,35 +1005,41 @@
         syncButtons();
     }
 
+    // 高刷屏每个 rAF 都重画视频、水印和阴影会明显发热，取景限制在约 30fps
+    var CAMERA_FRAME_MS = 1000 / 30;
+
     function cameraLoop(ts) {
         if (!state.cameraOn) return;
-        var v = videoEl;
-        if (v.readyState >= 2 && v.videoWidth) {
-            var size = fitSize(v.videoWidth, v.videoHeight, PREVIEW_MAX);
-            if (preview.width !== size.w || preview.height !== size.h) {
-                preview.width = size.w;
-                preview.height = size.h;
-                state.camPlan = null;
-            }
-            preview.classList.remove('empty');
-            $('hint').style.display = 'none';
-            var evaluated = false;
-            if (!state.camPlan || ts - state.camPlanAt > 500) {
-                state.camPlanAt = ts;
-                evaluated = true;
-                var map = analyze(v);
-                var cand = decide(map, size.w, size.h, state.opts);
-                // 只在明显更优时才换锚点，否则取景画面会逐帧抖动
-                if (!state.camPlan || cand.score > state.camPlan.score + 0.12) {
-                    cand.map = map;
-                    state.camPlan = cand;
+        if (ts - state.camDrawAt >= CAMERA_FRAME_MS) {
+            state.camDrawAt = ts;
+            var v = videoEl;
+            if (v.readyState >= 2 && v.videoWidth) {
+                var size = fitSize(v.videoWidth, v.videoHeight, PREVIEW_MAX);
+                if (preview.width !== size.w || preview.height !== size.h) {
+                    preview.width = size.w;
+                    preview.height = size.h;
+                    state.camPlan = null;
                 }
-            }
-            var fit = render(pctx, size.w, size.h, v, state.camPlan, state.texts, sessionCode);
-            if (evaluated) {
-                $('readout').innerHTML = readout('取景 / 预览',
-                    { analysis: state.camPlan.map, w: v.videoWidth, h: v.videoHeight },
-                    size.w, size.h, state.camPlan, fit);
+                preview.classList.remove('empty');
+                $('hint').style.display = 'none';
+                var evaluated = false;
+                if (!state.camPlan || ts - state.camPlanAt > 500) {
+                    state.camPlanAt = ts;
+                    evaluated = true;
+                    var map = analyze(v);
+                    var cand = decide(map, size.w, size.h, state.opts);
+                    // 只在明显更优时才换锚点，否则取景画面会逐帧抖动
+                    if (!state.camPlan || cand.score > state.camPlan.score + 0.12) {
+                        cand.map = map;
+                        state.camPlan = cand;
+                    }
+                }
+                var fit = render(pctx, size.w, size.h, v, state.camPlan, state.texts, sessionCode);
+                if (evaluated) {
+                    $('readout').innerHTML = readout('取景 / 预览',
+                        { analysis: state.camPlan.map, w: v.videoWidth, h: v.videoHeight },
+                        size.w, size.h, state.camPlan, fit);
+                }
             }
         }
         state.rafId = requestAnimationFrame(cameraLoop);
@@ -1589,7 +1617,7 @@
         state.opts.tune[group][field] = value;
         state.camPlan = null;
         syncTune();
-        saveSettings();
+        saveSettingsSoon();
         refresh();
     }
 
@@ -1666,7 +1694,7 @@
         state.opts.size = value;
         state.camPlan = null;
         syncSizeControl();
-        saveSettings();
+        saveSettingsSoon();
         refresh();
     }
 
@@ -1678,6 +1706,8 @@
     }
 
     function bindUI() {
+        // 关闭或跳转前把还没到期的设置写入补上，避免最后一次拖动丢失
+        window.addEventListener('pagehide', flushSettings);
         $('pickBtn').addEventListener('click', function () { $('fileInput').click(); });
         $('fileInput').addEventListener('change', function (e) {
             addFiles(e.target.files);
@@ -1725,7 +1755,7 @@
         ['inputA', 'inputB', 'inputC'].forEach(function (id, i) {
             $(id).addEventListener('input', function (e) {
                 state.texts[['time', 'addr', 'date'][i]] = e.target.value;
-                if (i === 1) saveSettings();
+                if (i === 1) saveSettingsSoon();
                 refresh();
             });
         });
